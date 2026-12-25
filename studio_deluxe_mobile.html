@@ -1,0 +1,233 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>STUDIO DELUXE</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#000;color:#f6ecd9;font:15px "Segoe UI",sans-serif;padding:12px}
+h1{color:#c9a24a;font-size:22px;letter-spacing:2px;margin:0 0 10px}
+main{display:flex;flex-wrap:wrap;gap:14px}section{background:#15120b;border:1px solid #4d3d1c;border-radius:6px;padding:10px}
+#left{width:230px}#mid{flex:1;min-width:280px}#right{width:250px}
+button,.file{background:#15120b;color:#f6ecd9;border:1px solid #4d3d1c;border-radius:5px;padding:9px;cursor:pointer;width:100%;margin:3px 0;display:block;text-align:center}
+button.on,#print{background:#c9a24a;color:#1a1206;font-weight:600}
+input,select{width:100%;background:#000;color:#f6ecd9;border:1px solid #4d3d1c;padding:7px;margin:3px 0;border-radius:4px}
+input[type=file]{display:none}input[type=checkbox]{width:auto}
+#thumbs{display:grid;grid-template-columns:1fr 1fr;gap:6px;max-height:65vh;overflow:auto}
+#thumbs img{width:100%;height:110px;object-fit:cover;border:2px solid transparent;cursor:pointer}#thumbs img.on{border-color:#c9a24a}
+canvas{max-width:100%;display:block;margin:auto;background:#fff;cursor:grab;touch-action:none}
+p{color:#a89a7c;font-size:13px}#out,#a4{display:none}#a4 img{width:3.37in;height:2.13in;display:block;margin:.3in auto}
+@media print{@page{size:6in 4in;margin:0}body{padding:0;background:#fff}body>*{display:none}#out{display:block;width:6in;height:4in}body.x #out{display:none}body.x #a4{display:block;padding-top:1in}}
+@media screen{main{display:block;max-width:520px;margin:auto;padding-bottom:90px}#left,#mid,#right{width:auto;min-width:0;margin-bottom:10px}
+button,.file,input:not([type=checkbox]),select,summary{min-height:46px;font-size:16px}summary{padding-top:10px}
+#thumbs{display:flex;overflow-x:auto}#thumbs img{width:80px;flex:none}
+nav{position:fixed;left:0;right:0;bottom:0;display:flex;gap:4px;background:#000;border-top:1px solid #4d3d1c;padding:6px 6px calc(6px + env(safe-area-inset-bottom))}}
+</style></head><body>
+<h1>STUDIO DELUXE</h1>
+<main>
+<section id="left"><label class="file">Take photo<input id="cam" type="file" accept="image/*" capture="environment"></label><label class="file">Add from gallery<input id="files" type="file" accept="image/*" multiple></label><div id="thumbs"></div></section>
+<section id="mid"><canvas id="c" width="900" height="600"></canvas>
+<p id="msg">Add photos, tap one, then drag the preview to move the crop.</p>
+Zoom<input id="zoom" type="range" min="0.5" max="4" step="0.01" value="1"><button id="reset">Reset crop</button></section>
+<section id="right">
+<div id="layouts"></div>
+<label><input id="re" type="checkbox"> Reprint price</label>
+<h3 id="price"></h3>
+<button id="print">PRINT NOW</button><button id="save">Save as JPG</button>
+<select id="bg"><option value="">Original background</option><option value="#1e6fd9">Blue</option><option value="#ffffff">White</option><option value="#c4161c">Red</option></select>
+<input id="mark" placeholder="Watermark text (saved / sent copy)" value="STUDIO DELUXE">
+<label><input id="usemark" type="checkbox" checked> Add watermark</label>
+<input id="phone" placeholder="WhatsApp number" inputmode="tel"><button id="wa">Send on WhatsApp</button>
+<p id="today"></p><button id="undo">Remove last history entry</button>
+<details><summary>Price list</summary><div id="prices"></div></details>
+<details><summary>Studio Takes (backup)</summary><input id="cname" placeholder="Customer name"><input id="cphone" placeholder="Customer phone" inputmode="tel"><button id="savecust">Save customer to this photo</button><input id="find" placeholder="Search name / phone / date / file"><button id="search">Search</button><div id="found"></div></details>
+<details><summary>ID cards (A4)</summary><button id="idprint">Print all added photos</button></details>
+<details><summary>Xerox (A4 front + back)</summary>Front<input id="front" type="file" accept="image/*" style="display:block">Back<input id="backside" type="file" accept="image/*" style="display:block"><label><input id="bw" type="checkbox"> Black &amp; white</label><button id="xerox">Print A4</button></details>
+<details><summary>History</summary><button id="csv">Download history (CSV)</button></details>
+</section></main>
+<div id="a4"></div>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/face_detection@0.4.1646425229/face_detection.js" crossorigin="anonymous"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/selfie_segmentation@0.1.1675465747/selfie_segmentation.js" crossorigin="anonymous"></script>
+<img id="out" alt="Print sheet">
+<script>
+const $=id=>document.getElementById(id), DPI=600, mm=v=>Math.round(v/25.4*DPI);
+const SW=mm(152.4), SH=mm(101.6), PW=mm(35), PH=mm(45), B=mm(0.3), M=mm(4);
+const LAYOUTS=[["4 COPIES","4"],["8 COPIES","8"],["FULL PHOTO 6 x 4","full"],["FIT 6 x 4 (NO CROP)","fit"]];
+const load=(k,d)=>{try{return JSON.parse(localStorage.getItem(k))??d}catch{return d}};
+const store=(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v))}catch{$('msg').textContent='This browser is not saving history.'}};
+let prices=load('sd_prices',{4:100,8:150,full:100,re4:60,re8:100}), hist=load('sd_hist',[]);
+let photos=[], cur=null, layout="8";
+
+function crop(img,w,h,p){ // cover crop with zoom and drag offset
+  const s=Math.max(w/img.width,h/img.height)*p.z, cw=w/s, ch=h/s;
+  const lim=(v,max)=>max<0?max/2:Math.min(Math.max(v,0),max);
+  p.x=lim(p.x??(img.width-cw)/2,img.width-cw); p.y=lim(p.y??(img.height-ch)*0.4,img.height-ch);
+  const c=document.createElement('canvas'); c.width=w; c.height=h;
+  const g=c.getContext('2d'); g.fillStyle='#fff'; g.fillRect(0,0,w,h); g.imageSmoothingQuality='high';
+  g.drawImage(img,-p.x*s,-p.y*s,img.width*s,img.height*s); return c;
+}
+function turned(img){
+  if(img.height<=img.width) return img;
+  const c=document.createElement('canvas'); c.width=img.height; c.height=img.width;
+  const g=c.getContext('2d'); g.translate(0,c.height); g.rotate(-Math.PI/2); g.drawImage(img,0,0); return c;
+}
+function sheet(){
+  const s=document.createElement('canvas'); s.width=SW; s.height=SH;
+  const g=s.getContext('2d'); g.fillStyle='#fff'; g.fillRect(0,0,SW,SH); g.lineWidth=B;
+  const frame=(c,x,y)=>{g.drawImage(c,x,y);g.strokeRect(x+B/2,y+B/2,c.width-B,c.height-B)};
+  if(!cur) return s;
+  if(layout==="4"||layout==="8"){
+    const ph=crop(cur.img,PW,PH,cur), gap=mm(2), cols=+layout/2;
+    const x0=(SW-4*PW-3*gap)/2, y0=(SH-2*PH-gap)/2;
+    for(let r=0;r<2;r++) for(let c=0;c<cols;c++) frame(ph,x0+c*(PW+gap),y0+r*(PH+gap));
+  }else{
+    const img=turned(cur.img), W=SW-2*M, H=SH-2*M;
+    if(layout==="full"){
+      if(!cur.full||cur.full.src!==img) cur.full={src:img,z:cur.z};
+      cur.full.z=cur.z; frame(crop(img,W,H,cur.full),M,M);
+    }else{
+      const k=Math.min(W/img.width,H/img.height), w=Math.round(img.width*k), h=Math.round(img.height*k);
+      const x=(SW-w)/2, y=(SH-h)/2; g.drawImage(img,x,y,w,h); g.strokeRect(x,y,w,h);
+    }
+  }
+  return s;
+}
+const key=()=>layout==="fit"?"full":($('re').checked&&layout!=="full"?"re":"")+layout;
+function draw(){
+  const g=$('c').getContext('2d'); g.drawImage(sheet(),0,0,900,600);
+  $('price').textContent='Price: ₹'+prices[key()];
+  const t=hist.filter(h=>h.d===new Date().toDateString());
+  $('today').textContent=`Today: ${t.length} prints, ₹${t.reduce((a,h)=>a+h.p,0)}`;
+}
+LAYOUTS.forEach(([name,id])=>{const b=document.createElement('button');b.textContent=name;b.className=id===layout?'on':'';
+  b.onclick=()=>{layout=id;[...$('layouts').children].forEach(x=>x.className=x===b?'on':'');draw()};$('layouts').append(b)});
+[["4","4 copies"],["8","8 copies"],["full","6x4 photo"],["re4","Reprint 4"],["re8","Reprint 8"]].forEach(([k,n])=>{
+  const l=document.createElement('label');l.textContent=n;const i=document.createElement('input');i.type='number';i.min=0;i.value=prices[k];
+  i.onchange=()=>{prices[k]=Math.max(0,+i.value||0);store('sd_prices',prices);draw()};l.append(i);$('prices').append(l)});
+$('zoom').oninput=e=>{if(cur){cur.z=+e.target.value;draw()}};
+$('reset').onclick=()=>{if(cur){cur.z=1;delete cur.x;delete cur.y;delete cur.full;$('zoom').value=1;draw()}};
+let last=null;
+$('c').onpointerdown=e=>{last=[e.clientX,e.clientY];e.target.setPointerCapture(e.pointerId)};
+$('c').onpointerup=$('c').onpointercancel=()=>last=null;
+$('c').onpointermove=e=>{
+  if(!last||!cur||layout==="fit")return;
+  const p=layout==="full"?cur.full:cur, img=layout==="full"?cur.full.src:cur.img;
+  const w=layout==="full"?SW-2*M:PW, h=layout==="full"?SH-2*M:PH;
+  const k=(SW/$('c').clientWidth)/(Math.max(w/img.width,h/img.height)*p.z);
+  p.x-=(e.clientX-last[0])*k; p.y-=(e.clientY-last[1])*k; last=[e.clientX,e.clientY]; draw();
+};
+$('re').onchange=draw;
+$('print').onclick=()=>{
+  if(!cur)return $('msg').textContent='Add a photo first.';
+  const o=$('out');
+  o.onload=()=>{print();hist.push({d:new Date().toDateString(),p:prices[key()],n:cur.name,l:layout});store('sd_hist',hist);$('re').checked=false;draw()};
+  o.src=sheet().toDataURL('image/jpeg',0.97)+'#'+Date.now();
+};
+$('undo').onclick=()=>{hist.pop();store('sd_hist',hist);draw()};
+function download(){
+  const s=sheet(), g=s.getContext('2d'), t=$('mark').value;
+  if($('usemark').checked&&t){g.font=`${mm(4)}px sans-serif`;g.fillStyle='rgba(201,162,74,.4)';
+    const step=g.measureText(t).width+mm(12);
+    for(let y=mm(10);y<SH;y+=mm(22))for(let x=mm(3);x<SW;x+=step)g.fillText(t,x,y)}
+  const a=document.createElement('a');a.href=s.toDataURL('image/jpeg',0.95);
+  a.download=cur.name.replace(/\.\w+$/,'')+'_print.jpg';a.click();
+}
+$('save').onclick=()=>{if(cur)download()};
+$('wa').onclick=()=>{
+  let n=$('phone').value.replace(/\D/g,'');if(n.length===10)n='91'+n;
+  if(!cur||n.length<11)return $('msg').textContent='Choose a photo and enter a 10-digit number.';
+  window.open('https://wa.me/'+n,'_blank');download();
+  $('msg').textContent='Attach the downloaded photo in the WhatsApp chat.';
+};
+// AI helpers (need internet the first time)
+function ai(Cls,pkg,ver,opts){
+  if(!window[Cls])return null;
+  const m=new window[Cls]({locateFile:f=>`https://cdn.jsdelivr.net/npm/@mediapipe/${pkg}@${ver}/${f}`});
+  m.setOptions(opts); let done; m.onResults(r=>done(r));
+  let q=Promise.resolve();
+  return img=>q=q.catch(()=>{}).then(()=>new Promise((ok,no)=>{done=ok;m.send({image:img}).catch(no)}));
+}
+const findFace=ai('FaceDetection','face_detection','0.4.1646425229',{model:'full',minDetectionConfidence:0.5});
+const segment=ai('SelfieSegmentation','selfie_segmentation','0.1.1675465747',{modelSelection:1});
+async function autoCrop(p){
+  if(!findFace)return;
+  try{
+    const d=(await findFace(p.orig)).detections[0]; if(!d)return;
+    const b=d.boundingBox, i=p.img, fh=b.height*i.height*1.3; // forehead allowance
+    const ch=fh*3, base=Math.max(PW/i.width,PH/i.height);
+    p.auto={z:Math.max(1,PH/ch/base)}; const sc=base*p.auto.z;
+    p.auto.x=b.xCenter*i.width-PW/sc/2; p.auto.y=b.yCenter*i.height-fh*0.1-PH/sc*0.42;
+    Object.assign(p,p.auto); if(p===cur){$('zoom').value=p.z;draw()}
+  }catch{$('msg').textContent='Auto face crop is unavailable. Drag to crop.'}
+}
+async function background(){
+  const p=cur, col=$('bg').value; if(!p)return; p.bg=col;
+  if(!col){p.img=p.orig;delete p.full;return draw()}
+  if(!segment){$('bg').value='';return $('msg').textContent='Background change needs internet. Reopen when online.'}
+  $('msg').textContent='Changing background...';
+  try{
+    const r=await segment(p.orig), c=document.createElement('canvas'); c.width=p.orig.width; c.height=p.orig.height;
+    const g=c.getContext('2d'); g.drawImage(r.segmentationMask,0,0,c.width,c.height);
+    g.globalCompositeOperation='source-in'; g.drawImage(p.orig,0,0);
+    g.globalCompositeOperation='destination-over'; g.fillStyle=col; g.fillRect(0,0,c.width,c.height);
+    p.img=c; delete p.full; draw(); $('msg').textContent='Check the hair edges before printing.';
+  }catch{$('msg').textContent='Background change failed. The original is kept.'}
+}
+$('bg').onchange=background;
+$('reset').onclick=()=>{if(!cur)return;cur.z=1;delete cur.x;delete cur.y;delete cur.full;Object.assign(cur,cur.auto);$('zoom').value=cur.z;draw()};
+let db=null;
+const rq=r=>new Promise((ok,no)=>{r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error)});
+const open_=indexedDB.open('studio_takes',1);
+open_.onupgradeneeded=()=>open_.result.createObjectStore('p',{keyPath:'id',autoIncrement:true});
+open_.onsuccess=()=>db=open_.result;
+const takes=()=>db.transaction('p','readwrite').objectStore('p');
+function addPhoto(blob,name,id){
+  const img=new Image();
+  img.onload=()=>{const p={img,z:1,name,id};photos.push(p);const t=img.cloneNode();t.title=name;
+    t.onclick=()=>{cur=p;$('zoom').value=p.z;$('msg').textContent=p.name;[...$('thumbs').children].forEach(x=>x.className=x===t?'on':'');draw()};
+    $('thumbs').append(t);t.click();
+    if(!id&&db)rq(takes().add({name,blob,date:new Date().toLocaleDateString('en-GB'),cust:'',phone:''})).then(k=>p.id=k).catch(()=>$('msg').textContent='Backup failed: storage may be full.')};
+  img.onerror=()=>$('msg').textContent=`Cannot open ${name}. Use JPG or PNG.`;
+  img.src=URL.createObjectURL(blob);
+}
+$('files').onchange=e=>{[...e.target.files].forEach(f=>addPhoto(f,f.name));e.target.value=''};
+$('savecust').onclick=async()=>{if(!cur?.id)return $('msg').textContent='Choose a backed-up photo first.';
+  const r=await rq(takes().get(cur.id));r.cust=$('cname').value;r.phone=$('cphone').value;await rq(takes().put(r));$('msg').textContent='Customer saved.'};
+$('search').onclick=async()=>{if(!db)return;const q=$('find').value.toLowerCase();
+  const all=(await rq(takes().getAll())).filter(r=>`${r.name} ${r.cust} ${r.phone} ${r.date}`.toLowerCase().includes(q));
+  $('found').replaceChildren(...all.slice(-50).reverse().map(r=>{const b=document.createElement('button');b.textContent=`#${r.id} ${r.cust||r.name} (${r.date})`;b.onclick=()=>addPhoto(r.blob,r.name,r.id);return b}));
+  if(!all.length)$('found').textContent='No photos found.'};
+function paper(canvas,size,after){
+  let st=$('ps');if(!st){st=document.createElement('style');st.id='ps';document.head.append(st)}
+  const [w,h]=size; st.textContent=`@media print{@page{size:${w} ${h};margin:0}#out{width:${w};height:${h}}}`;
+  const o=$('out');o.onload=()=>{print();st.textContent='';after&&after()};o.src=canvas.toDataURL('image/jpeg',0.95);
+}
+function a4(){const c=document.createElement('canvas');c.width=2480;c.height=3508;const g=c.getContext('2d');g.fillStyle='#fff';g.fillRect(0,0,2480,3508);return [c,g]}
+$('idprint').onclick=async()=>{if(!photos.length)return $('msg').textContent='Add photos first.';
+  for(let i=0;i<photos.length;i+=25){const [c,g]=a4();
+    photos.slice(i,i+25).forEach((p,n)=>{const x=150+(n%5)*440,y=150+Math.floor(n/5)*560;g.drawImage(crop(p.img,413,531,{z:p.z}),x,y);g.strokeRect(x,y,413,531)});
+    await new Promise(done=>paper(c,['210mm','297mm'],done))}};
+$('xerox').onclick=async()=>{const f=[$('front').files[0],$('backside').files[0]];if(!f[0])return $('msg').textContent='Upload the front side.';
+  const [c,g]=a4();if($('bw').checked)g.filter='grayscale(1)';
+  for(let i=0;i<2;i++)if(f[i]){const im=await createImageBitmap(f[i]);g.drawImage(im,735,300+i*750,1011,638)}
+  paper(c,['210mm','297mm'])};
+$('csv').onclick=()=>{const a=document.createElement('a');
+  a.href=URL.createObjectURL(new Blob(['Date,File,Layout,Price\n'+hist.map(h=>[h.d,'"'+h.n.replace(/"/g,'""')+'"',h.l,h.p].join(',')).join('\n')],{type:'text/csv'}));
+  a.download='history.csv';a.click()};
+draw();
+$('cam').onchange=$('files').onchange;
+const box=id=>{const s=document.createElement('section');s.id=id;return s};
+const det=t=>[...document.querySelectorAll('details')].find(d=>d.querySelector('summary').textContent.startsWith(t));
+const takesT=box('tt'),copyT=box('tc'),moreT=box('tm'),list=document.createElement('div');
+takesT.append(det('Studio Takes'));copyT.append(det('ID cards'),det('Xerox'));
+moreT.append($('today'),$('undo'),det('Price list'),det('History'),list);
+document.querySelector('main').append(takesT,copyT,moreT);
+document.querySelectorAll('#tt details,#tc details').forEach(d=>d.open=true);
+const nav=document.createElement('nav');document.body.append(nav);
+const TABS=[['Photo',['left','mid','right']],['Takes',['tt']],['ID / Xerox',['tc']],['History',['tm']]];
+function days(){const m={};hist.forEach(x=>(m[x.d]??=[]).push(x));list.replaceChildren(...Object.entries(m).reverse().map(([d,l])=>{
+  const p=document.createElement('p');p.textContent=`${d}: ${l.length} prints, ₹${l.reduce((a,x)=>a+x.p,0)}`;return p}))}
+function show(i){TABS.forEach(([,ids],n)=>ids.forEach(id=>$(id).style.display=n===i?'':'none'));
+  [...nav.children].forEach((b,n)=>b.className=n===i?'on':'');days();draw();scrollTo(0,0)}
+TABS.forEach(([n],i)=>{const b=document.createElement('button');b.textContent=n;b.onclick=()=>show(i);nav.append(b)});
+$('found').addEventListener('click',e=>{if(e.target.tagName==='BUTTON'){$('re').checked=true;show(0)}});
+$('undo').addEventListener('click',days);
+show(0);
+</script></body></html>
